@@ -635,6 +635,66 @@
     return SKY_LABEL[sky] || '-';
   }
 
+  // ── 인터넷에서 받는 자료(날씨·급식·학사일정) ──
+  // 받은 것은 이 컴퓨터에 저장해 두고, 연결이 없으면 저장한 것을 보여 준다. 실패하면 다시 받기를 예약하고(1분에서 최대 10분 간격),
+  // 연결이 돌아오면('online') 바로 다시 받는다. 와이파이가 붙기 전에 앱이 켜지면 "없음"으로 남던 문제를 막는다.
+  var NET_RETRY_FIRST = 60 * 1000, NET_RETRY_MAX = 10 * 60 * 1000;
+  var netRetryTimer = null, netRetryDelay = NET_RETRY_FIRST;
+
+  function netCacheRead(name) {
+    try { return JSON.parse(localStorage.getItem('ttNet_' + name) || 'null'); } catch (e) { return null; }
+  }
+  function netCacheWrite(name, value) {
+    try { localStorage.setItem('ttNet_' + name, JSON.stringify(value)); } catch (e) { /* 저장 공간 부족 등: 저장 없이 계속 */ }
+  }
+  var netFailed = {};   // 아직 못 받고 있는 것들('weather'·'meal'·'events'·'month'). 다시 받기는 이것만 한다
+  function scheduleNetRetry(name) {
+    netFailed[name] = true;
+    if (netRetryTimer) return;
+    netRetryTimer = setTimeout(function () {
+      netRetryTimer = null;
+      netRetryDelay = Math.min(netRetryDelay * 2, NET_RETRY_MAX);
+      refreshNetData(false);
+    }, netRetryDelay);
+  }
+  function netOk(name) {
+    delete netFailed[name];
+    if (!Object.keys(netFailed).length) netRetryDelay = NET_RETRY_FIRST;   // 모두 되면 간격을 처음으로
+  }
+  // NEIS 자료 받기. name: 저장 묶음, key: 같은 자료인지 가리는 값(날짜·기간), expect: 정상 응답에 있어야 할 항목.
+  // 돌려주는 값 { data, stale }. 받지 못했고 저장해 둔 것도 없으면 실패.
+  function neisJson(name, key, url, expect) {
+    return fetch(url)
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        var empty = data && data.RESULT && data.RESULT.CODE === 'INFO-200';   // "해당하는 데이터 없음"은 정상 응답
+        if (!data || !(data[expect] || empty)) throw new Error('정상 응답이 아니에요');
+        var all = netCacheRead(name) || {};
+        var next = {};
+        Object.keys(all).filter(function (k) { return k !== key; }).slice(-13).forEach(function (k) { next[k] = all[k]; });
+        next[key] = { data: data };
+        netCacheWrite(name, next);
+        netOk(name);
+        return { data: data, stale: false };
+      })
+      .catch(function (err) {
+        scheduleNetRetry(name);
+        var hit = (netCacheRead(name) || {})[key];
+        if (hit) return { data: hit.data, stale: true };
+        throw err;
+      });
+  }
+  // all=true: 와이파이가 붙었을 때(전부 다시), false: 다시 받기(실패한 것만)
+  function refreshNetData(all) {
+    if (isCardOn('weatherCard') && (all || netFailed.weather)) fetchWeather();
+    if (isCardOn('mealCard') && (all || netFailed.meal)) fetchMeal();
+    if (isCardOn('eventsCard') && (all || netFailed.events)) fetchSchoolEvents();
+    if (isCardOn('calendarCard') && (all || netFailed.month)) {
+      monthEventCache = {};
+      renderCalendar();
+    }
+  }
+
   // 기상청 단기예보(getVilageFcst)는 발표 시각 기준으로 오늘부터 이후 4~5일치 시간대별 예보를
   // 한 번에 준다 — "오늘 날씨뿐 아니라 주간 날씨도" 요청으로, 기존엔 가장 가까운 한 시간대만
   // 골라 썼던 걸 날짜별로 묶어 여러 날을 같이 보여주게 바꿨다. (진짜 7일 중기예보는 기상청의
@@ -663,27 +723,43 @@
 
     return tryAt(0)
       .then(function (items) {
-        var nowKey = ymd(new Date()) + pad2(new Date().getHours()) + '00';
-        var slots = Array.from(new Set(items.map(function (i) { return i.fcstDate + i.fcstTime; }))).sort();
-        var slot = slots.find(function (k) { return k >= nowKey; }) || slots[0];
-
-        var byCat = {};
-        items.forEach(function (i) {
-          if (i.fcstDate + i.fcstTime === slot) byCat[i.category] = i.fcstValue;
-        });
-
-        renderWeather({
-          temp: byCat.TMP,
-          humidity: byCat.REH,
-          label: weatherLabel(byCat.SKY, byCat.PTY)
-        });
-
-        renderWeatherWeek(buildWeeklyWeather(items));
-        fitWeatherFont();
+        netCacheWrite('weather', { at: Date.now(), items: items });
+        netOk('weather');
+        showWeather(items);
       })
       .catch(function (err) {
         console.error('날씨 갱신 실패:', err);
+        scheduleNetRetry('weather');
+        var hit = netCacheRead('weather');
+        if (hit && Date.now() - hit.at < 12 * 60 * 60 * 1000) { showWeather(hit.items); return; }
+        if (!weatherShown) {
+          renderWeather({ temp: null, humidity: null, label: '-' });
+          $('weatherSub').textContent = '인터넷 연결 안 됨';
+          fitWeatherFont();
+        }
       });
+  }
+
+  var weatherShown = false;
+  function showWeather(items) {
+    var nowKey = ymd(new Date()) + pad2(new Date().getHours()) + '00';
+    var slots = Array.from(new Set(items.map(function (i) { return i.fcstDate + i.fcstTime; }))).sort();
+    var slot = slots.find(function (k) { return k >= nowKey; }) || slots[0];
+
+    var byCat = {};
+    items.forEach(function (i) {
+      if (i.fcstDate + i.fcstTime === slot) byCat[i.category] = i.fcstValue;
+    });
+
+    renderWeather({
+      temp: byCat.TMP,
+      humidity: byCat.REH,
+      label: weatherLabel(byCat.SKY, byCat.PTY)
+    });
+
+    renderWeatherWeek(buildWeeklyWeather(items));
+    fitWeatherFont();
+    weatherShown = true;
   }
 
   function renderWeather(w) {
@@ -786,15 +862,15 @@
       + '&ATPT_OFCDC_SC_CODE=' + neis.officeCode + '&SD_SCHUL_CODE=' + neis.schoolCode
       + '&MLSV_YMD=' + ymd(new Date());
 
-    return fetch(url)
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
+    return neisJson('meal', ymd(new Date()), url, 'mealServiceDietInfo')
+      .then(function (res) {
+        var data = res.data;
         var rows = data.mealServiceDietInfo && data.mealServiceDietInfo[1] && data.mealServiceDietInfo[1].row;
         renderMeal(rows || []);
       })
       .catch(function (err) {
         console.error('급식 갱신 실패:', err);
-        renderMeal([]);
+        renderMeal([], true);
       });
   }
 
@@ -827,7 +903,7 @@
   // 급식 카드가 윗줄(시계·날씨와 같은 짧은 줄)로 올라오면서 세로 목록이 안 들어가 — 메뉴를
   // 가로로 나열하는 칩(아이콘+이름, 옆으로 스크롤)으로 바꿨다. 탭(조식/중식/석식)은 카드
   // 헤더 줄에 같이 넣어 줄 하나를 아꼈다.
-  function renderMeal(rows) {
+  function renderMeal(rows, offline) {
     mealRowsCache = rows;
     var tabsEl = $('mealTabs');
     var listEl = $('mealList');
@@ -836,7 +912,7 @@
     if (!rows.length) {
       var empty = document.createElement('div');
       empty.className = 'meal-chip meal-chip--empty';
-      empty.textContent = '오늘은 급식 정보가 없습니다.';
+      empty.textContent = offline ? '인터넷 연결 안 됨' : '오늘은 급식 정보가 없습니다.';
       listEl.appendChild(empty);
       return;
     }
@@ -897,6 +973,7 @@
   function isHiddenEvent(r) { return /토요\s*휴업/.test(r.EVENT_NM || ''); }
 
   var eventsAllSorted = [];
+  var eventsOffline = false;
 
   function fetchSchoolEvents() {
     var neis = CONFIG.neis;
@@ -907,9 +984,10 @@
       + '&ATPT_OFCDC_SC_CODE=' + neis.officeCode + '&SD_SCHUL_CODE=' + neis.schoolCode
       + '&AA_FROM_YMD=' + ymd(range.start) + '&AA_TO_YMD=' + ymd(range.end);
 
-    return fetch(url)
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
+    return neisJson('events', ymd(range.start) + '-' + ymd(range.end), url, 'SchoolSchedule')
+      .then(function (res) {
+        var data = res.data;
+        eventsOffline = false;
         var rows = data.SchoolSchedule && data.SchoolSchedule[1] && data.SchoolSchedule[1].row;
         var sorted = (rows || []).slice().sort(function (a, b) { return a.AA_YMD.localeCompare(b.AA_YMD); });
 
@@ -924,6 +1002,7 @@
       .catch(function (err) {
         console.error('학사일정 갱신 실패:', err);
         eventsAllSorted = [];
+        eventsOffline = true;
         renderEventsList();
       });
   }
@@ -943,7 +1022,7 @@
     if (!eventsAllSorted.length) {
       var empty = document.createElement('div');
       empty.className = 'event-empty';
-      empty.textContent = '예정된 학사일정이 없습니다.';
+      empty.textContent = eventsOffline ? '인터넷 연결 안 됨' : '예정된 학사일정이 없습니다.';
       wrap.appendChild(empty);
       return;
     }
@@ -980,9 +1059,11 @@
     if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.p;
     var pr = fetchMonthEventsRaw(year, month);
     monthEventCache[ck] = { at: Date.now(), p: pr };
-    pr.then(function (d) { if (!d || !Object.keys(d).length) delete monthEventCache[ck]; });   // 실패·빈 결과는 기억하지 않는다
+    pr.then(function (d) { if (!d || !Object.keys(d).length || monthStale[ck]) delete monthEventCache[ck]; });   // 실패·빈 결과·저장본은 기억하지 않는다
     return pr;
   }
+  var monthStale = {};       // 'YYYY-M' → 연결이 안 돼 저장본(또는 빈 값)을 보여 준 달(기억해 두지 않는다)
+  var monthMissing = {};     // 'YYYY-M' → 받지도 못했고 저장본도 없는 달. "일정 없음"으로 보이지 않게 한다
   var calEventCounts = {};   // 날짜 → 그날 학사일정 건수(달력 칸의 빨간 원 숫자)
   function fetchMonthEventsRaw(year, month) {
     var neis = CONFIG.neis;
@@ -993,9 +1074,12 @@
       + '&ATPT_OFCDC_SC_CODE=' + neis.officeCode + '&SD_SCHUL_CODE=' + neis.schoolCode
       + '&AA_FROM_YMD=' + ymd(from) + '&AA_TO_YMD=' + ymd(to);
 
-    return fetch(url)
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
+    var ck = year + '-' + month;
+    return neisJson('month', ymd(from) + '-' + ymd(to), url, 'SchoolSchedule')
+      .then(function (res) {
+        var data = res.data;
+        if (res.stale) monthStale[ck] = true; else delete monthStale[ck];
+        delete monthMissing[ck];
         var rows = data.SchoolSchedule && data.SchoolSchedule[1] && data.SchoolSchedule[1].row;
         var days = {}, cnt = {};
         // 같은 날짜에 행사가 여러 건이면(방학 기간 등) 첫 번째 것만 칸 안에 표시한다.
@@ -1010,6 +1094,8 @@
       })
       .catch(function (err) {
         console.error('캘린더 학사일정 갱신 실패:', err);
+        monthStale[ck] = true;
+        monthMissing[ck] = true;
         return {};
       });
   }
@@ -1098,7 +1184,7 @@
         try { localStorage.setItem(SEMAUTO_KEY, JSON.stringify(semAuto)); } catch (e) {}
         return true;
       })
-      .catch(function () { return false; });
+      .catch(function () { semAutoTried[startYear] = false; return false; });   // 연결이 없어서 실패했으면 다음에 다시 찾는다
   }
   function setSemesterStart(startYear, dateStr) {
     var id = 'sem-' + startYear, p = prefs.filter(function (x) { return x.id === id; })[0];
@@ -2588,7 +2674,8 @@
     pk.appendChild(document.createTextNode((calViewMonth + 1) + '월'));
     var pill = document.createElement('span'); pill.className = 'cal-events-pill'; pill.setAttribute('role', 'button'); pill.tabIndex = 0;
     var t = document.createElement('span'); t.textContent = '학사일정';
-    var n = document.createElement('span'); n.className = 'cal-events-cnt'; n.textContent = ranges.length;
+    var missing = monthMissing[calViewYear + '-' + calViewMonth];
+    var n = document.createElement('span'); n.className = 'cal-events-cnt'; n.textContent = missing ? '-' : ranges.length;
     var ar = document.createElement('i'); ar.className = 'cal-events-chev';
     pill.appendChild(t); pill.appendChild(n); pill.appendChild(ar);
     btn.appendChild(pk); btn.appendChild(pill);
@@ -2596,7 +2683,7 @@
     $('calWeekdays').hidden = open; $('calGrid').hidden = open;
     if (open) { $('calAgenda').hidden = true; if ($('calUpcoming')) $('calUpcoming').hidden = true; } else { renderAgenda(); renderUpcoming(); }
     list.innerHTML = '';
-    if (!ranges.length) { var em = document.createElement('div'); em.className = 'cal-events-empty'; em.textContent = '이 달에는 학사일정이 없어요.'; list.appendChild(em); return; }
+    if (!ranges.length) { var em = document.createElement('div'); em.className = 'cal-events-empty'; em.textContent = missing ? '인터넷 연결 안 됨' : '이 달에는 학사일정이 없어요.'; list.appendChild(em); return; }
     ranges.forEach(function (r) {
       var row = document.createElement('button'); row.type = 'button'; row.className = 'cal-events-row';
       var f = dateFromKey(r.from), d = document.createElement('span'); d.className = 'cal-events-date';
@@ -2836,7 +2923,7 @@
     agOrdered(window.SUBJ ? window.SUBJ.listOn(calSelected) : [], 'subj').forEach(function (r) {
       items.push({ id: r.id, g: 'subj', c: '#8b7cf6', k: '교과 출결', t: r.subject + ' ' + r.period + '교시 ' + r.grade + '-' + r.ban + '-' + r.no + ' ' + r.studentName + ' · ' + (r.reason || '') + r.type, d: r.memo ? r.memo : '', tab: 'subject' });
     });
-    if (!items.length) { var e = document.createElement('div'); e.className = 'cal-ag-empty'; e.textContent = '이 날짜에는 일정이 없어요.'; box.appendChild(e); return; }
+    if (!items.length) { var e = document.createElement('div'); e.className = 'cal-ag-empty'; e.textContent = monthMissing[date.getFullYear() + '-' + date.getMonth()] ? '학사일정: 인터넷 연결 안 됨' : '이 날짜에는 일정이 없어요.'; box.appendChild(e); return; }
     items.forEach(function (it) {
       var row = document.createElement('div'); row.className = 'cal-ag-item' + (it.star ? ' starred' : '') + (it.done ? ' done' : '');
       var bar = document.createElement('i'); bar.style.background = it.c;
@@ -4015,6 +4102,11 @@
       if (isCardOn('eventsCard')) fetchSchoolEvents();
       if (isCardOn('calendarCard')) renderCalendar();
     }, 60 * 60 * 1000);
+    // 와이파이가 붙으면 바로 다시 받는다(연결 직후엔 이름 해석 등이 늦을 수 있어 잠깐 뒤에).
+    window.addEventListener('online', function () {
+      netRetryDelay = NET_RETRY_FIRST;
+      setTimeout(function () { refreshNetData(true); }, 1500);
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
