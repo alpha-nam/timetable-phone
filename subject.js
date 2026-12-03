@@ -708,6 +708,11 @@
   }
   function shareTeacher() { ensureTeacher(); return teacherName; }
   function openDate(d) { viewDate = new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  // 캘린더의 날짜 창처럼 잠깐 다른 날짜를 보여 줄 때: 지금 보던 날짜·수업을 기억했다가 되돌리는 함수를 돌려준다.
+  function keepView() {
+    var date = viewDate, key = selKey;
+    return function () { viewDate = date; selKey = key; render(); };
+  }
 
   // 쉬는 날(토·일·공휴일)은 하루씩 넘길 때 건너뛴다.
   function isRest(d) { return hooks().isRestDay ? hooks().isRestDay(d) : (d.getDay() === 0 || d.getDay() === 6); }
@@ -936,6 +941,7 @@
     dayClosed: dayClosed,
     toggleDayClosed: toggleDayClosed,
     openDate: openDate,
+    keepView: keepView,
     mergeRestore: mergeRestore,
     replaceRestore: replaceRestore,
     getSyncState: getSyncState,

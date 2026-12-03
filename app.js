@@ -1629,7 +1629,15 @@
       panel.appendChild(card);
       homes.push(function () { if (ph.parentNode) { ph.parentNode.insertBefore(card, ph); ph.parentNode.removeChild(ph); } });
     }
-    dayEditorRestore = function () { homes.forEach(function (f) { f(); }); homes = []; };
+    // 이 창은 누른 날짜를 잠깐 보여 줄 뿐이므로, 닫으면 학급·교과 화면은 원래 보던 날짜로 되돌린다.
+    var keptAttDate = attViewDate;
+    var restoreSubjView = window.SUBJ && window.SUBJ.keepView ? window.SUBJ.keepView() : null;
+    dayEditorRestore = function () {
+      homes.forEach(function (f) { f(); }); homes = [];
+      attViewDate = keptAttDate;
+      renderAttendanceTab();
+      if (restoreSubjView) restoreSubjView();
+    };
     var attPanel = document.createElement('div');
     attPanel.className = 'day-editor-panel day-editor-panel--card';
     mountCard($('attendanceCard'), attPanel);
