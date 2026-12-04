@@ -2439,3 +2439,29 @@ html:not([data-phone]) #calGrid .cal-cell { min-height: 56px; }   /* 날짜 + 2�
 /* 카드 바탕은 흰색으로(예전 느낌): 옅은 그림자와 얇은 테두리로만 구분 */
 .bd-card { background: var(--card-bg, #fff); border: 1px solid rgba(60,100,150,0.10); box-shadow: 0 1px 3px rgba(30,60,110,0.08); }
 .bd-side .bd-date.off { background: rgba(255,255,255,0.95); }
+
+/* ── "내 이름" 창 (PC는 가운데, 휴대폰은 아래에서) ── */
+.myname-overlay { position: fixed; inset: 0; z-index: 2100; background: rgba(20, 30, 50, 0.38); display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; pointer-events: auto; }
+.myname-box { width: min(360px, 100%); max-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; background: #fff; border-radius: 22px; padding: 26px 20px 20px; text-align: center; color: var(--text); word-break: keep-all; overflow-wrap: break-word; }
+html[data-phone] .myname-overlay { align-items: flex-end; padding: 40px 0 0; }
+html[data-phone] .myname-box { width: 100%; border-radius: 22px 22px 0 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+.myname-h { margin: 0; font-size: 20px; font-weight: 800; line-height: 1.35; text-wrap: balance; }
+.myname-p { margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: var(--text-sub); text-wrap: balance; }
+.myname-card { margin-top: 20px; padding: 18px 12px; border-radius: 16px; background: var(--accent-soft); }
+.myname-name { font-size: 28px; font-weight: 800; line-height: 1.3; color: var(--accent); }
+.myname-sub { margin-top: 4px; font-size: 13px; color: var(--text-sub); }
+.myname-pills { display: flex; justify-content: center; flex: none; gap: 8px; margin-top: 20px; }
+.myname-pill { height: 40px; padding: 0 24px; border: 0; border-radius: 999px; font-family: inherit; font-size: 14px; font-weight: 700; background: var(--row-bg); color: #4a5568; white-space: nowrap; cursor: pointer; }
+.myname-pill.primary { min-width: 112px; background: var(--accent); color: #fff; }
+.myname-pill:disabled { opacity: 0.4; cursor: default; }
+.myname-search { flex: none; width: 100%; box-sizing: border-box; height: 46px; margin-top: 16px; padding: 0 14px; border: 1px solid var(--panel-border); border-radius: 12px; font-family: inherit; font-size: 16px; background: var(--row-bg); color: var(--text); }
+.myname-list { flex: 0 1 260px; height: 260px; min-height: 104px; overflow-y: auto; margin-top: 8px; text-align: left; }
+.myname-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 14px; border: 0; border-radius: 12px; background: none; font-family: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.myname-row[hidden] { display: none; }
+.myname-row b { font-size: 16px; white-space: nowrap; }
+.myname-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-sub); }
+.myname-row i { font-style: normal; font-weight: 800; color: var(--accent); visibility: hidden; }
+.myname-row.on { background: var(--accent-soft); }
+.myname-row.on b { color: var(--accent); }
+.myname-row.on i { visibility: visible; }
+.myname-link { flex: none; align-self: center; margin-top: 14px; padding: 4px 8px; border: 0; background: none; font-family: inherit; font-size: 13px; color: var(--text-sub); cursor: pointer; }

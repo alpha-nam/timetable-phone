@@ -359,6 +359,17 @@
       var d = document.createElement('div'); d.className = 'phone-sync-detail';
       d.textContent = s0 === 'err' ? (document.documentElement.getAttribute('data-cloud-error') || '') : s0 === 'off' ? '로그인은 1시간마다 풀려요. 다시 로그인하면 바로 이어집니다.' : ago();
       sheet.appendChild(t); if (d.textContent) sheet.appendChild(d);
+      // "내 이름": 휴대폰에는 설정 창이 없어서 여기서 바꾼다(subject.js의 TTNAME).
+      if (window.TTNAME) {
+        var me = window.TTNAME.get();
+        var label = document.createElement('div'); label.className = 'phone-name-label'; label.textContent = '내 이름';
+        var box = document.createElement('div'); box.className = 'phone-name';
+        var nm = document.createElement('b'); nm.textContent = me || '선택 안 함'; if (!me) nm.className = 'none';
+        var change = document.createElement('button'); change.type = 'button'; change.textContent = me ? '바꾸기' : '고르기';
+        change.addEventListener('click', function (ev) { ev.stopPropagation(); sheet.hidden = true; window.TTNAME.open(); });
+        box.appendChild(nm); box.appendChild(change);
+        sheet.appendChild(label); sheet.appendChild(box);
+      }
       var row = document.createElement('div'); row.className = 'phone-sync-btns';
       if (s0 === 'off') {
         row.appendChild(btn('다시 로그인', '', function () {

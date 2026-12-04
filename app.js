@@ -1254,6 +1254,7 @@
     if (window.BOARD && (res.memo || res.sections || res.trash)) { if (window.BOARD.applySync(res)) changed = true; }
     if (window.SUBJ && res.subj) { if (window.SUBJ.applySync(res)) changed = true; }
     var shareBefore = JSON.stringify(prefs.filter(function (x) { return x.id === 'share-cfg'; }));
+    var nameBefore = JSON.stringify(prefs.filter(function (x) { return x.id === 'my-name'; }));
     if (res.prefs) { var np = (window.TTMERGE ? window.TTMERGE(prefs, {}, res.prefs.records, {}).records : (res.prefs.records || [])); if (JSON.stringify(np) !== JSON.stringify(prefs)) { prefs = np; try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) {} changed = true; } }
     if (res.dayTasks) {
       var nextDay = {}, nextStamps = {};
@@ -1264,6 +1265,7 @@
       daySig = Object.assign({}, dayTasks);
     }
     saveNoteMeta();
+    if (window.TTNAME && JSON.stringify(prefs.filter(function (x) { return x.id === 'my-name'; })) !== nameBefore) { try { window.TTNAME.changed(); } catch (e) { /* 이름 반영이 안 돼도 동기화는 그대로 */ } }
     if (window.TTSHARE && JSON.stringify(prefs.filter(function (x) { return x.id === 'share-cfg'; })) !== shareBefore) { try { window.TTSHARE.start(); } catch (e) { /* 공유 설정이 잘못돼도 동기화는 그대로 */ } }
     return changed;
   }
@@ -3988,6 +3990,13 @@
       var list = entityListOf('teachers');
       var x = list.filter(function (i) { return entityIdOf('teachers', i) === selectedEntityId.teachers; })[0];
       return x ? (x.teacherName || entityLabelOf('teachers', x) || '') : '';
+    },
+    // 시간표 탭이 학급·학생 보기로 열려 있어도, 전에 골랐던 선생님을 알려 준다("내 이름" 확인 창이 쓴다).
+    savedTeacherName: function () {
+      var id = selectedEntityId.teachers;
+      if (!id) { try { id = localStorage.getItem(ENTITY_STORAGE_KEYS.teachers); } catch (e) { id = null; } }
+      var x = entityListOf('teachers').filter(function (i) { return String(entityIdOf('teachers', i)) === String(id); })[0];
+      return x ? (x.teacherName || '') : '';
     }
   };
 

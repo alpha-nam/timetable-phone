@@ -169,7 +169,7 @@
     } else {
       records.push({
         id: id, date: dateStr, period: lesson.period, label: lesson.label, subject: lesson.subject,
-        grade: s.grade, ban: s.ban, no: s.no, studentName: s.studentName, type: CHECK, reason: '', memo: '', updatedAt: now
+        grade: s.grade, ban: s.ban, no: s.no, studentName: s.studentName, type: CHECK, reason: '', memo: '', by: teacherName, updatedAt: now
       });
       delete tombs[id];
     }
@@ -199,19 +199,25 @@
   // 교과출결의 "마감 완료"는 이제 하루 단위다. 학급출결의 일일 마감과 같은 방식(scope:'class-day')으로 저장하되 반 이름 자리에 '교과'를 쓴다
   // (옛 버전 앱은 'class-day' 기록을 수업 마감으로 읽지 않고 건너뛰므로 안전하다). 예전에 수업마다 한 마감 기록은 그대로 인정한다.
   var SUBJ_DAY = '교과';
-  function subjDayClosed(ds) { return dayClosed(ds, SUBJ_DAY); }
+  // 마감은 선생님마다 따로 저장한다(label 에 선생님 이름을 붙여, 옛 버전 앱이 남의 마감을 내 것으로 보내지 않게 한다). 선생님 표시가 없는 예전 마감 기록은 "내 이름"(없으면 시간표 탭에서 골랐던 선생님)의 것으로 본다.
+  function subjDayKey() { return SUBJ_DAY + '@' + teacherName; }
+  function myName() { return window.TTNAME ? window.TTNAME.get() : ''; }   // 설정의 "내 이름"(앱을 실제로 쓰는 사람)
+  function savedName() { var h = hooks(), f = h.savedTeacherName || h.selectedTeacherName; return f ? (f() || '') : ''; }   // 시간표 탭에서 골랐던 선생님
+  function oldCloseIsMine() { var mine = myName() || savedName(); return !mine || mine === teacherName; }
+  function subjDayClosed(ds) { return dayClosed(ds, subjDayKey()) || (oldCloseIsMine() && dayClosed(ds, SUBJ_DAY)); }
   function lessonDone(ds, l) { return subjDayClosed(ds) || !!recOf(confirmId(ds, l)); }
   function dayAllDone(ds, lessons) { return lessons.length > 0 && lessons.every(function (l) { return lessonDone(ds, l); }); }
   // 마감을 누르면: 아직 덜 됐으면 그날 전체를 마감하고(예전 수업별 마감 기록은 정리), 다 된 상태면 그날 마감을 푼다.
   function toggleSubjDay(ds, lessons) {
     var done = dayAllDone(ds, lessons), now = Date.now();
+    var id = classDayId(ds, subjDayKey());
+    var drop = lessons.map(function (l) { return confirmId(ds, l); });   // 예전 수업별 마감 기록은 이 선생님 수업 것만 정리
+    if (done) { drop.push(id); if (oldCloseIsMine()) drop.push(classDayId(ds, SUBJ_DAY)); }
     records = records.filter(function (r) {
-      if (r && r.kind === 'confirm' && r.scope !== 'class-day' && String(r.date) === ds) { tombs[r.id] = now; return false; }
+      if (r && r.kind === 'confirm' && drop.indexOf(r.id) >= 0) { tombs[r.id] = now; return false; }
       return true;
     });
-    var id = classDayId(ds, SUBJ_DAY);
-    if (done) { if (recOf(id)) { records = records.filter(function (x) { return x.id !== id; }); tombs[id] = now; } }
-    else if (!recOf(id)) { records.push({ id: id, kind: 'confirm', scope: 'class-day', date: ds, label: SUBJ_DAY, type: '마감', updatedAt: now }); delete tombs[id]; }
+    if (!done && !recOf(id)) { records.push({ id: id, kind: 'confirm', scope: 'class-day', date: ds, label: subjDayKey(), type: '마감', updatedAt: now }); delete tombs[id]; }
     save();
   }
   function confirmId(dateStr, lesson) { return dateStr + '|' + lesson.period + '|' + lesson.label + '|__confirm'; }
@@ -236,10 +242,10 @@
   // ───────── 화면 ─────────
   function dateLabel(d) { return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + DAY_NAMES[d.getDay()] + ')'; }
 
-  // 시간표 탭에서 고른 선생님을 그대로 따라간다(시간표에서 선생님을 바꾸면 교과출결도 같이 바뀐다).
-  // 교과출결의 목록에서 직접 다른 선생님을 골라 볼 수도 있지만, 시간표의 선생님이 바뀌면 다시 그 선생님으로 맞춘다.
+  // 설정의 "내 이름"으로 시작한다. 이름을 아직 안 골랐으면 예전처럼 시간표 탭에서 고른 선생님을 따라간다.
+  // 교과출결의 목록에서 다른 선생님을 골라 볼 수 있고, 내 이름(또는 따라가던 선생님)이 바뀌면 다시 맞춘다.
   function followTimetableTeacher() {
-    var h = hooks().selectedTeacherName ? (hooks().selectedTeacherName() || '') : '';
+    var h = myName() || (hooks().selectedTeacherName ? (hooks().selectedTeacherName() || '') : '');
     if (h && h !== lastFollow) { lastFollow = h; teacherName = h; selKey = ''; }
   }
 
@@ -578,6 +584,7 @@
     tombs = m.tombstones;
     var purged = purgeTestRecords();
     persist();
+    if ((changed || purged > 0) && window.TTSHARE) window.TTSHARE.changed();   // 다른 기기에서 바꾼 것도 공유 서버에 반영
     return changed || purged > 0;
   }
 
@@ -611,16 +618,23 @@
     var m = {};
     listOn(dateStr).forEach(function (r) {
       var k = r.grade + '-' + r.ban + '-' + r.no;
-      (m[k] = m[k] || []).push({ period: Number(r.period), subject: r.subject || '', type: r.type || '', teacher: teacherName || '', memo: String(r.memo || '').trim() });
+      (m[k] = m[k] || []).push({ period: Number(r.period), subject: r.subject || '', type: r.type || '', teacher: myName() || r.by || teacherName || '', memo: String(r.memo || '').trim() });
     });
-    try {   // 내 수업을 마감(전원 출석 포함)했으면, 그 수업 명단의 학생 칸도 초록으로 켠다. 체크한 학생은 위에서 이미 들어 있다.
+    try {   // 내가 마감한 수업(전원 출석 포함, 대신 마감한 수업도)의 명단 학생 칸을 초록으로 켠다. 체크한 학생은 위에서 이미 들어 있다.
       var ds0 = String(dateStr), day0 = new Date(+ds0.slice(0, 4), +ds0.slice(4, 6) - 1, +ds0.slice(6, 8));
-      lessonsOn(day0).forEach(function (l) {
-        if (!lessonDone(ds0, l)) return;
-        notExcluded(l.students || []).forEach(function (s) {
-          var k = s.grade + '-' + s.ban + '-' + s.no;
-          if ((m[k] || []).some(function (h) { return h.period === Number(l.period); })) return;
-          (m[k] = m[k] || []).push({ period: Number(l.period), subject: l.subject || '', type: '마감', teacher: teacherName || '', memo: '' });
+      var me = myName(), viewing = teacherName, names = ((timetable() || {}).teachers || []).map(function (x) { return x.teacherName; });
+      var who = {};
+      [viewing, me].concat(closedNames(ds0)).forEach(function (n) { if (n && names.indexOf(n) >= 0) who[n] = 1; });
+      Object.keys(who).forEach(function (n) {
+        withTeacher(n, function () {
+          lessonsOn(day0).forEach(function (l) {
+            if (!lessonDone(ds0, l)) return;
+            notExcluded(l.students || []).forEach(function (s) {
+              var k = s.grade + '-' + s.ban + '-' + s.no;
+              if ((m[k] || []).some(function (h) { return h.period === Number(l.period); })) return;
+              (m[k] = m[k] || []).push({ period: Number(l.period), subject: l.subject || '', type: '마감', teacher: me || n, memo: '' });
+            });
+          });
         });
       });
     } catch (e) { /* 시간표가 아직 없으면 체크한 칸만 보여 준다 */ }
@@ -630,31 +644,53 @@
     }
     return m;
   }
-  // 교과출결 공유용: 오늘 앞뒤(최근 3일~내일)에 내가 체크한 학생들 {id,date,period,grade,ban,no,subject,type}
+  // 교과출결 공유용: 오늘 앞뒤(최근 3일~내일)의 체크와 마감 {teacher,id,date,period,grade,ban,no,subject,type}.
+  // 올리는 선생님 이름은 언제나 "내 이름"(실제로 누른 사람)이다. 화면의 선생님 목록에서 누구를 보고 있든 결과가 같아야 한다.
+  // 마감 기록의 선생님 표시는 "누구의 수업인지"를 찾는 데만 쓴다(대신 들어간 수업의 명단).
+  function closedNames(ds) {   // 그 날짜에 마감 기록이 있는 수업의 선생님들
+    var out = [];
+    records.forEach(function (r) { if (isConfirm(r) && r.scope === 'class-day' && r.date === ds && String(r.label).indexOf(SUBJ_DAY + '@') === 0) out.push(String(r.label).slice(SUBJ_DAY.length + 1)); });
+    return out;
+  }
   function shareMarks() {
+    var mine = shareTeacher();
+    if (!timetable() || !mine) return null;   // 시간표를 못 읽었거나 내 이름이 없으면 아무것도 보내지 않는다(올린 것을 지우지 않게)
     var lo = ymd(new Date(Date.now() - 3 * 86400000)), hi = ymd(new Date(Date.now() + 86400000)), out = [], ex = exclSet();
+    var inRange = function (r) { return r && r.date && String(r.date) >= lo && String(r.date) <= hi; };
+    var have = {}, closers = {};
     records.forEach(function (r) {
-      if (!notConfirm(r) || !r.grade || !r.ban || !r.no || !r.date || String(r.date) < lo || String(r.date) > hi) return;
-      if (ex[exclKey(r.grade, r.ban, r.no)] !== undefined) return;
-      out.push({ id: r.id, date: String(r.date), period: Number(r.period), grade: Number(r.grade), ban: Number(r.ban), no: Number(r.no), subject: String(r.subject || '').slice(0, 20), type: (r.type === '결석' || r.type === '지각' || r.type === '조퇴') ? r.type : '결과', memo: String(r.memo || '').replace(/\s+/g, ' ').trim().slice(0, 60) });
-    });
-    // 내가 마감한 수업(전원 출석 포함)은 명단 학생 전원을 "결과"로 올려서, 담임 선생님 학급출결 칸이 초록으로 켜지게 한다. 이미 체크한 학생은 위에서 올라갔으니 건너뛴다.
-    try {
-      var have = {}; out.forEach(function (m) { have[m.date + '|' + m.period + '|' + m.grade + '-' + m.ban + '-' + m.no] = 1; });
-      for (var dd = new Date(Date.now() - 3 * 86400000); ymd(dd) <= hi; dd = new Date(dd.getFullYear(), dd.getMonth(), dd.getDate() + 1)) {
-        var ds1 = ymd(dd);
-        lessonsOn(dd).forEach(function (l) {
-          if (!lessonDone(ds1, l)) return;
-          notExcluded(l.students || []).forEach(function (st) {
-            if (!st.grade || !st.ban || !st.no) return;
-            var hk = ds1 + '|' + l.period + '|' + st.grade + '-' + st.ban + '-' + st.no;
-            if (have[hk]) return;
-            have[hk] = 1;
-            out.push({ id: ds1 + '|' + l.period + '|' + l.label + '|' + st.grade + '-' + st.ban + '-' + st.no + '|__ok', date: ds1, period: Number(l.period), grade: Number(st.grade), ban: Number(st.ban), no: Number(st.no), subject: String(l.subject || '').slice(0, 20), type: '결과', memo: '' });
-          });
-        });
+      if (!inRange(r)) return;
+      if (isConfirm(r)) {
+        if (r.scope !== 'class-day' || r.label === SUBJ_DAY) closers[mine] = 1;
+        else if (String(r.label).indexOf(SUBJ_DAY + '@') === 0) closers[String(r.label).slice(SUBJ_DAY.length + 1)] = 1;
+        return;
       }
-    } catch (e) { /* 시간표가 아직 없으면 체크한 학생만 올린다 */ }
+      if (!notConfirm(r) || !r.grade || !r.ban || !r.no) return;
+      if (ex[exclKey(r.grade, r.ban, r.no)] !== undefined) return;
+      have[r.date + '|' + r.period + '|' + r.grade + '-' + r.ban + '-' + r.no] = 1;
+      out.push({ teacher: mine, id: r.id, date: String(r.date), period: Number(r.period), grade: Number(r.grade), ban: Number(r.ban), no: Number(r.no), subject: String(r.subject || '').slice(0, 20), type: (r.type === '결석' || r.type === '지각' || r.type === '조퇴') ? r.type : '결과', memo: String(r.memo || '').replace(/\s+/g, ' ').trim().slice(0, 60) });
+    });
+    // 마감한 수업(전원 출석 포함)은 명단 학생 전원을 "결과"로 올려서, 담임 선생님 학급출결 칸이 초록으로 켜지게 한다. 이미 체크한 학생은 위에서 올라갔으니 건너뛴다.
+    var names = (timetable().teachers || []).map(function (x) { return x.teacherName; });
+    Object.keys(closers).forEach(function (who) {
+      if (names.indexOf(who) < 0) return;
+      withTeacher(who, function () {
+        var added = {};
+        for (var dd = new Date(Date.now() - 3 * 86400000); ymd(dd) <= hi; dd = new Date(dd.getFullYear(), dd.getMonth(), dd.getDate() + 1)) {
+          var ds1 = ymd(dd);
+          lessonsOn(dd).forEach(function (l) {
+            if (!lessonDone(ds1, l)) return;
+            notExcluded(l.students || []).forEach(function (st) {
+              if (!st.grade || !st.ban || !st.no) return;
+              var hk = ds1 + '|' + l.period + '|' + st.grade + '-' + st.ban + '-' + st.no;
+              if (have[hk] || added[hk]) return;
+              added[hk] = 1;
+              out.push({ teacher: mine, id: ds1 + '|' + l.period + '|' + l.label + '|' + st.grade + '-' + st.ban + '-' + st.no + '|__ok', date: ds1, period: Number(l.period), grade: Number(st.grade), ban: Number(st.ban), no: Number(st.no), subject: String(l.subject || '').slice(0, 20), type: '결과', memo: '' });
+            });
+          });
+        }
+      });
+    });
     return out;
   }
   // 학생 한 명의 그날 그 교시 수업(과목·선생님). 마감하지 않은 칸도 누구 수업인지 알 수 있게 학급출결 칸 설명에 쓴다.
@@ -706,7 +742,16 @@
       return true;
     } catch (e) { return false; }
   }
-  function shareTeacher() { ensureTeacher(); return teacherName; }
+  // 공유에서 "나" = 설정의 내 이름. 없으면 아무것도 올리지 않는다. 시간표·교과출결 목록의 선택과는 상관없다.
+  function shareTeacher() { return myName(); }
+  // 서버에서 되돌아온 것 중 "내 것"을 가려낼 때 쓰는 이름(이름을 아직 안 골랐으면 시간표에서 골랐던 선생님).
+  function selfGuess() { return myName() || savedName() || teacherName; }
+  // 내 이름이 바뀌면(설정에서 고르거나 다른 기기에서 동기화) 교과출결을 그 이름으로 맞추고 공유를 다시 올린다.
+  function myNameChanged() {
+    lastFollow = ''; ensureTeacher(); followTimetableTeacher();
+    if (document.documentElement.getAttribute('data-tab') === 'subject') render();
+    if (window.TTSHARE) { window.TTSHARE.changed(); }
+  }
   function openDate(d) { viewDate = new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
   // 캘린더의 날짜 창처럼 잠깐 다른 날짜를 보여 줄 때: 지금 보던 날짜·수업을 기억했다가 되돌리는 함수를 돌려준다.
   function keepView() {
@@ -793,7 +838,8 @@
       cands.push({ date: String(date), period: Number(l.period), label: l.label, subject: l.subject });
     }
     records.forEach(function (r) {
-      if (!r || r.kind !== 'confirm' || r.scope !== 'class-day' || r.label !== SUBJ_DAY) return;
+      if (!r || r.kind !== 'confirm' || r.scope !== 'class-day') return;
+      if (r.label !== subjDayKey() && !(r.label === SUBJ_DAY && oldCloseIsMine())) return;   // 이 선생님의 마감만 보낸다
       if (String(r.date) < from || String(r.date) > to) return;
       var ds = String(r.date), day = new Date(+ds.slice(0, 4), +ds.slice(4, 6) - 1, +ds.slice(6, 8));
       lessonsOn(day).forEach(function (l) { addCand(ds, l); });
@@ -929,7 +975,7 @@
 
   window.SUBJ = {
     init: init,
-    show: function () { if (timetable() && !$('subjTeacher').options.length) fillTeachers(); render(); },
+    show: function () { if (timetable() && !$('subjTeacher').options.length) fillTeachers(); render(); if (window.TTNAME) window.TTNAME.maybeAsk(); },
     render: render,
     openSummary: openSummary,
     listOn: listOn,
@@ -938,6 +984,8 @@
     noLessonOf: noLessonOf,
     shareMarks: shareMarks,
     shareTeacher: shareTeacher,
+    selfGuess: selfGuess,
+    myNameChanged: myNameChanged,
     dayClosed: dayClosed,
     toggleDayClosed: toggleDayClosed,
     openDate: openDate,
@@ -952,13 +1000,150 @@
   document.addEventListener('DOMContentLoaded', init);
 })();
 
+/* ───────── 내 이름 ─────────
+   앱을 실제로 쓰는 선생님. 마감·담임 공유는 시간표 탭이나 교과출결 목록의 선택과 상관없이 이 이름을 쓴다.
+   동기화 목록(prefs)에 { id:'my-name', name } 으로 저장해서 PC·폰이 같이 쓴다. 자동으로 정하지 않고 선생님이 직접 고른다. */
+(function () {
+  var PREF = 'my-name', SKIP_KEY = 'dashboardMyNameSkip';   // SKIP: 처음 묻는 창에서 "목록에 없어요"를 누른 기기
+  var overlay = null, firstTime = false;
+
+  function hooks() { return window.TTHOOKS || {}; }
+  function teachers() { var tt = hooks().timetable ? hooks().timetable() : null; return (tt && tt.teachers) || []; }
+  function pref() { try { return window.TTAPP && window.TTAPP.getPref ? window.TTAPP.getPref(PREF) : null; } catch (e) { return null; } }
+  function find(name) { return teachers().filter(function (t) { return t.teacherName === name; })[0] || null; }
+  function get() {
+    var p = pref(), n = p && typeof p.name === 'string' ? p.name : '';
+    if (!n) return '';
+    return !teachers().length || find(n) ? n : '';   // 시간표가 바뀌어 없어진 이름은 쓰지 않는다
+  }
+  function skipped() { try { return localStorage.getItem(SKIP_KEY) === '1'; } catch (e) { return false; } }
+
+  // "영어 · 3학년" — 가장 많이 하는 과목과 들어가는 학년
+  function describe(t) {
+    var count = {}, grades = {};
+    Object.keys((t && t.days) || {}).forEach(function (d) {
+      (t.days[d] || []).forEach(function (c) {
+        if (!c || !c.subject) return;
+        count[c.subject] = (count[c.subject] || 0) + 1;
+        (String(c.classLabel || '').match(/\d-\d+/g) || []).forEach(function (l) { grades[l.split('-')[0]] = 1; });
+      });
+    });
+    var subject = Object.keys(count).sort(function (a, b) { return count[b] - count[a]; })[0] || '';
+    var g = Object.keys(grades).sort().join('·');
+    return [subject, g ? g + '학년' : ''].filter(Boolean).join(' · ');
+  }
+
+  function announce() {
+    document.documentElement.setAttribute('data-my-name', get());
+    window.dispatchEvent(new Event('tt-myname-state'));   // PC 설정 창(preload)과 휴대폰 동기화 창이 다시 그린다
+  }
+  function changed() {
+    if (overlay && firstTime && pref()) close();   // 다른 기기에서 고른 이름이 들어오면 묻는 창을 닫는다
+    announce();
+    if (window.SUBJ && window.SUBJ.myNameChanged) window.SUBJ.myNameChanged();
+    if (window.TTAPP && window.TTAPP.refreshAttendance) window.TTAPP.refreshAttendance();
+  }
+  function set(name) {
+    if (!window.TTAPP || !window.TTAPP.setPref) return;
+    window.TTAPP.setPref({ id: PREF, name: String(name || '') });
+    changed();
+  }
+
+  // ── 화면 ──
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+  function button(cls, text, act, fn) {
+    var b = el('button', cls, text); b.type = 'button'; b.setAttribute('data-act', act);
+    b.addEventListener('click', function (ev) { ev.stopPropagation(); fn(); });
+    return b;
+  }
+  function close() { if (overlay) { overlay.remove(); overlay = null; } document.removeEventListener('keydown', onKey); }
+  function onKey(e) { if (e.key === 'Escape' && !firstTime) close(); }
+  function show(step, build) {
+    close();
+    overlay = el('div', 'myname-overlay'); overlay.setAttribute('data-step', step);
+    var box = el('div', 'myname-box');
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', '내 이름');
+    build(box);
+    box.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    overlay.addEventListener('click', function (ev) { ev.stopPropagation(); if (!firstTime) close(); });   // 바꾸는 중이면 바깥을 눌러 취소
+    overlay.appendChild(box);
+    (document.getElementById('board') || document.body).appendChild(overlay);
+    document.addEventListener('keydown', onKey);
+  }
+  function showConfirm(t) {
+    show('confirm', function (box) {
+      box.appendChild(el('h2', 'myname-h', '선생님 본인이 맞나요?'));
+      box.appendChild(el('p', 'myname-p', '출결 마감과 담임 공유에 쓰는 이름이에요.'));
+      var card = el('div', 'myname-card');
+      card.appendChild(el('div', 'myname-name', t.teacherName));
+      card.appendChild(el('div', 'myname-sub', describe(t)));
+      box.appendChild(card);
+      var pills = el('div', 'myname-pills');
+      pills.appendChild(button('myname-pill', '다른 이름', 'other', function () { showList(''); }));
+      pills.appendChild(button('myname-pill primary', '네, 저예요', 'yes', function () { close(); set(t.teacherName); }));
+      box.appendChild(pills);
+    });
+  }
+  function showList(current) {
+    var chosen = current;
+    show('list', function (box) {
+      box.appendChild(el('h2', 'myname-h', '선생님 이름을 골라 주세요'));
+      box.appendChild(el('p', 'myname-p', '한 번만 고르면 돼요.'));
+      var search = el('input', 'myname-search'); search.type = 'search'; search.placeholder = '이름 검색'; search.setAttribute('aria-label', '이름 검색');
+      box.appendChild(search);
+      var list = el('div', 'myname-list');
+      var save = button('myname-pill primary', '저장', 'save', function () { if (!chosen) return; close(); set(chosen); });
+      save.disabled = !chosen;
+      teachers().filter(function (t) { return t.teacherName; })
+        .sort(function (a, b) { return a.teacherName.localeCompare(b.teacherName, 'ko'); })
+        .forEach(function (t) {
+          var row = el('button', 'myname-row' + (t.teacherName === chosen ? ' on' : '')); row.type = 'button';
+          row.setAttribute('data-name', t.teacherName);
+          row.appendChild(el('b', '', t.teacherName)); row.appendChild(el('span', '', describe(t))); row.appendChild(el('i', '', '✓'));
+          row.addEventListener('click', function () {
+            chosen = t.teacherName; save.disabled = false;
+            [].forEach.call(list.children, function (x) { x.classList.toggle('on', x === row); });
+          });
+          list.appendChild(row);
+        });
+      search.addEventListener('input', function () {
+        var q = search.value.trim();
+        [].forEach.call(list.children, function (x) { x.hidden = !!q && x.getAttribute('data-name').indexOf(q) < 0; });
+      });
+      box.appendChild(list);
+      var pills = el('div', 'myname-pills'); pills.appendChild(save); box.appendChild(pills);
+      box.appendChild(button('myname-link', '목록에 내 이름이 없어요', 'none', function () {
+        close();
+        try { localStorage.setItem(SKIP_KEY, '1'); } catch (e) { /* 저장 못 하면 다음에 다시 묻는다 */ }
+        if (pref()) set('');   // 골라 둔 이름이 있었으면 지운다(처음 묻는 창에서는 동기화 목록에 아무것도 적지 않는다)
+      }));
+    });
+  }
+  // 교과출결 탭을 열었을 때: 아직 이름을 고르지 않았으면 한 번 묻는다.
+  function maybeAsk() {
+    if (overlay || !teachers().length || !window.TTAPP || !window.TTAPP.setPref) return;
+    var p = pref();
+    if (p && (p.name === '' || find(p.name))) return;
+    if (!p && skipped()) return;
+    var H = hooks(), saved = find((H.savedTeacherName && H.savedTeacherName()) || '');
+    firstTime = true;
+    if (saved) showConfirm(saved); else showList('');
+  }
+  // 설정에서 "바꾸기"
+  function open() { if (!teachers().length) return; firstTime = false; showList(get()); }
+
+  window.TTNAME = { get: get, set: set, open: open, maybeAsk: maybeAsk, changed: changed, announce: announce };
+  window.addEventListener('tt-myname-open', open);
+  window.addEventListener('tt-myname-query', announce);
+})();
+
 /* ───────── 교과출결 공유 (Cloudflare 서버) ─────────
    · 내가 체크한 학생을 서버에 올리고(학년·반·번호·교시·과목·내 이름만, 학생 이름은 올리지 않음),
    · 담임 반 학생에 대한 다른 선생님의 체크를 실시간으로 받아 학급출결 표의 "교과출결" 칸에 보여 준다.
    설정(주소·학교 코드)이 없으면 아무 일도 하지 않는다. */
 (function () {
   var CFG_KEY = 'ttShareCfgV1', SENT_KEY = 'ttShareSentV1';
-  var cfg = null, sent = {}, peers = {}, ws = null, wsFor = '', pingT = null, retryT = null, flushT = null, flushing = false;
+  var cfg = null, sent = {}, peers = {}, ws = null, wsFor = '', pingT = null, retryT = null, flushT = null, flushing = false, flushAgain = false;
   var state = { text: '꺼짐', ok: false };
   var URL_OK = /^(https:\/\/[A-Za-z0-9.-]+|http:\/\/127\.0\.0\.1:\d+)$/;
   var source = '';   // 'manual'(직접 입력) | 'auto'(배포·동기화로 들어온 설정) | ''
@@ -989,31 +1174,53 @@
   function changed() { if (!configured()) return; clearTimeout(flushT); flushT = setTimeout(flush, 700); }
 
   // 내 체크 올리기: 지난번에 올린 것과 비교해서 달라진 것만 보낸다. 실패하면 다음에 다시 시도한다.
+  // 서버는 "선생님|id" 단위로 저장하고 지우므로, 올린 기억(sent)도 같은 열쇠를 쓴다.
+  var NAME_OK = /^[가-힣A-Za-z0-9 ._-]{1,30}$/;
+  function upgradeSent(mine) {   // 예전 형식(열쇠 = id, 선생님 표시 없음)의 기억을 새 형식으로 옮긴다
+    var next = {}, moved = false;
+    Object.keys(sent).forEach(function (k) {
+      var v = sent[k];
+      if (!v || !v.m || v.m.teacher) { next[k] = v; return; }
+      moved = true;
+      next[mine + '|' + v.m.id] = { h: v.h, m: Object.assign({}, v.m, { teacher: mine }) };
+    });
+    if (moved) { sent = next; saveSent(); }
+  }
   async function flush() {
-    if (!configured() || flushing || !window.SUBJ || !window.SUBJ.shareMarks) return;
-    var teacher = window.SUBJ.shareTeacher();
-    if (!teacher || !/^[가-힣A-Za-z0-9 ._-]{1,30}$/.test(teacher)) return;
+    if (!configured() || !window.SUBJ || !window.SUBJ.shareMarks) return;
+    if (flushing) { flushAgain = true; return; }   // 보내는 중에 바뀌면 끝나고 한 번 더
     flushing = true;
     try {
-      var own = {}; window.SUBJ.shareMarks().forEach(function (m) { own[m.id] = m; });
-      var items = [];
-      Object.keys(own).forEach(function (id) { var m = own[id], h = JSON.stringify(m); if (!sent[id] || sent[id].h !== h) items.push(Object.assign({ op: 'set' }, m)); });
-      Object.keys(sent).forEach(function (id) { if (!own[id] && sent[id].m) items.push(Object.assign({}, sent[id].m, { op: 'del' })); });
-      if (!items.length) return;
-      for (var i = 0; i < items.length; i += 150) {
-        var chunk = items.slice(i, i + 150);
-        var r = await api('/v1/marks', { method: 'POST', body: JSON.stringify({ teacher: teacher, items: chunk }) });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        chunk.forEach(function (it) { if (it.op === 'set') sent[it.id] = { h: JSON.stringify(own[it.id]), m: own[it.id] }; else delete sent[it.id]; });
-        saveSent();
+      var mine = window.SUBJ.shareTeacher();
+      if (!mine) return;
+      var marks = window.SUBJ.shareMarks();
+      if (!marks) return;
+      var H = window.TTHOOKS || {};
+      upgradeSent((H.savedTeacherName && H.savedTeacherName()) || mine);   // 예전 버전은 시간표에서 고른 선생님 이름으로 올렸다
+      var own = {}; marks.forEach(function (m) { if (NAME_OK.test(m.teacher || '')) own[m.teacher + '|' + m.id] = m; });
+      var byTeacher = {};
+      var add = function (m, op, key) { (byTeacher[m.teacher] = byTeacher[m.teacher] || []).push({ key: key, m: m, item: Object.assign({}, m, { op: op, teacher: undefined }) }); };
+      Object.keys(sent).forEach(function (k) { if (!own[k] && sent[k].m) add(sent[k].m, 'del', k); });
+      Object.keys(own).forEach(function (k) { if (!sent[k] || sent[k].h !== JSON.stringify(own[k])) add(own[k], 'set', k); });
+      var teachers = Object.keys(byTeacher);
+      if (!teachers.length) return;
+      for (var t = 0; t < teachers.length; t++) {
+        var list = byTeacher[teachers[t]];
+        for (var i = 0; i < list.length; i += 150) {
+          if (window.SUBJ.shareTeacher() !== mine) { flushAgain = true; return; }   // 보내는 중에 내 이름이 바뀌거나 지워지면 나머지는 새 이름으로 다시 계산한다
+          var chunk = list.slice(i, i + 150);
+          var r = await api('/v1/marks', { method: 'POST', body: JSON.stringify({ teacher: teachers[t], items: chunk.map(function (c) { return c.item; }) }) });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          chunk.forEach(function (c) { if (c.item.op === 'set') sent[c.key] = { h: JSON.stringify(c.m), m: c.m }; else delete sent[c.key]; });
+          saveSent();
+        }
       }
       setState('연결됨', true);
     } catch (e) {
       setState('보내지 못했어요(곧 다시 시도)', false);
       clearTimeout(retryT); retryT = setTimeout(flush, 30000);
-    } finally { flushing = false; }
+    } finally { flushing = false; if (flushAgain) { flushAgain = false; changed(); } }
   }
-
   // 담임 반 학생에 대한 다른 선생님의 체크 받기(실시간 연결)
   function homeroom() { try { return window.TTAPP && window.TTAPP.homeroom ? window.TTAPP.homeroom() : null; } catch (e) { return null; } }
   function repaint() { try { if (window.TTAPP && window.TTAPP.refreshAttendance) window.TTAPP.refreshAttendance(); } catch (e) { /* 화면이 없으면 건너뜀 */ } }
@@ -1043,11 +1250,13 @@
 
   // 학급출결 표용: 날짜별로 "학년-반-번호" → [{period, subject, type, teacher}]
   function peerPeriods(dateStr) {
-    var out = {}, h = homeroom(), me = (window.SUBJ && window.SUBJ.shareTeacher) ? window.SUBJ.shareTeacher() : '';
+    var out = {}, h = homeroom(), S = window.SUBJ || {};
+    var me = S.selfGuess ? S.selfGuess() : '';
     if (!configured() || !h) return out;
     Object.keys(peers).forEach(function (k) {
       var m = peers[k];
-      if (!m || m.date !== dateStr || m.teacher === me) return;   // 내 체크는 내 앱에 이미 있다
+      if (!m || m.date !== dateStr) return;
+      if (m.teacher === me || sent[k]) return;   // 내가 올린 것은 이 기기의 기록으로 이미 보인다
       var key = h.grade + '-' + h.ban + '-' + m.no;
       (out[key] = out[key] || []).push({ period: Number(m.period), subject: m.subject, type: /\|__ok$/.test(String(k)) ? '마감' : m.type, teacher: m.teacher, memo: m.memo || '' });
     });
